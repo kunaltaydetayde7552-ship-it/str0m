@@ -1957,7 +1957,7 @@ impl Rtc {
             let stats_timeout = self.stats.as_mut().and_then(|s| s.poll_timeout());
             let time_and_reason = (None, Reason::NotHappening)
                 .soonest((self.next_dtls_timeout, Reason::DTLS))
-                .soonest((self.ice.poll_timeout(), Reason::Ice))
+                .soonest((self.ice_poll_timeout(), Reason::Ice))
                 .soonest(self.session.poll_timeout())
                 .soonest((self.sctp.poll_timeout(), Reason::Sctp))
                 .soonest((self.chan.poll_timeout(&self.sctp), Reason::Channel))
@@ -1976,6 +1976,22 @@ impl Rtc {
         }
 
         self.cached_timeout
+    }
+
+    // ICE has no timeout until its first `handle_timeout`, so against an ICE-lite peer, which
+    // sends no checks, a full ICE agent would never be woken to send its first binding request.
+    // Once a candidate pair can exist, ask for that first timeout at the current time.
+    fn ice_poll_timeout(&mut self) -> Option<Instant> {
+        if let Some(timeout) = self.ice.poll_timeout() {
+            return Some(timeout);
+        }
+
+        let is_full_ice = !self.ice.ice_lite();
+        let has_local = self.ice.local_candidates().next().is_some();
+        let has_remote = self.ice.remote_candidates().next().is_some();
+        let has_pair = has_local && has_remote;
+
+        (is_full_ice && has_pair).then_some(self.last_now)
     }
 
     /// The reason for the last [`Output::Timeout`]
